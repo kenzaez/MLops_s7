@@ -1,6 +1,6 @@
 # Compte rendu · TP7 : intégration continue, surveillance et déploiement
 
-**Groupe :** …  ·  **Membres :** …  ·  **Date :** …
+**Groupe :** G1  ·  **Membres :** EZZAHED KENZA  ·  **Date :** 3/12/2026
 
 > Remplissez chaque partie dans ce fichier, puis rendez-le avec la pull request du TP7.
 > Collez les sorties du terminal entre les lignes ``` (trois accents graves).
@@ -22,29 +22,78 @@ Dernière ligne de `python -m pytest` après la mise en place :
 ## 2. Sprint 1 : le fichier ci.yml
 
 Votre fichier `ci.yml` (les deux jobs) :
-
 ```yaml
-(collez ici)
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+defaults:
+  run:
+    working-directory: tp
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tp/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pip install -e .
+      - run: ruff check maintai tests ui
+      - run: python -m maintai.dataset
+      - run: python -m maintai.train
+      - run: python -m pytest
+      - uses: actions/upload-artifact@v6
+        with:
+          name: maintai-modele
+          path: |
+            tp/models/
+            tp/data/sensors.csv
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t maintai:ci .
+      - name: Publier l'image (tags v* seulement)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/maintai:${GITHUB_REF_NAME}
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag maintai:ci "$IMAGE"
+          docker push "$IMAGE"
+          echo "Image publiée : $IMAGE"
 ```
 
 Le premier run de la pull request :
 
 | Question | Réponse |
 |---|---|
-| lien du run (onglet Actions) | |
-| durée | |
-| étape en échec | |
-| étapes et job « skipped » | |
-| tests en échec (journal de l'étape rouge) | |
+| lien du run (onglet Actions) | https://github.com/kenzaez/MLops_s7/actions/runs/47086288295 |
+| durée | environ 1 min 15 s (job test) |
+| étape en échec | `Run python -m pytest` (installation, ruff, données et entraînement sont verts) |
+| étapes et job « skipped » | l'étape `actions/upload-artifact@v6` (le modèle n'est pas publié), et tout le job `image` (il dépend de `test` par `needs: test`, donc pas de `docker build`) |
+| tests en échec (journal de l'étape rouge) | 5 failed, 45 passed, tous dans `tests/test_monitoring.py` : `test_each_request_is_logged_with_its_status_and_duration`, `test_stats_count_requests_and_server_errors`, `test_each_prediction_is_written_to_the_log`, `test_hotter_machines_drift_on_temperature_only`, `test_drift_command_exit_code` (le code du sprint 2 n'est pas encore écrit) |
 
 **Piège.** Avec `ci.yml` resté dans `TP/TP7/.github/workflows/`, que montre l'onglet Actions ? Pourquoi ?
 
-…
+L'onglet Actions reste vide : aucun run ne démarre. GitHub ne lit les workflows que dans `.github/workflows/` à la racine du dépôt ; un dossier `.github` placé dans un sous-dossier est un dossier ordinaire, ignoré. Le test `test_ci.py` le signale d'ailleurs en local (10 failed au lieu de 8).
 
 Pourquoi ne faut-il pas fusionner une pull request rouge ?
 
-…
-
+Un run rouge prouve que le code de la branche casse quelque chose (style, entraînement ou tests). Le fusionner mettrait ce code cassé dans `main`, qui doit toujours passer les tests : toute l'équipe repartirait d'une base cassée, et un tag `v*` posé ensuite publierait une image non testée. Il faut d'abord corriger sur la branche, jusqu'à ce que le run soit vert.
 ## 3. Sprint 2 : surveiller
 
 Trois lignes de `docker compose logs api` :
